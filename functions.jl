@@ -52,7 +52,7 @@ The variable "composition" is a tuple with the oxide names and corresponding wt%
         ox, wt = renormalize_bulk(composition, H2Owt)
 
         # Run in parallel
-        M = multi_point_minimization(Pvec,Tvec, data, X=wt, Xoxides=ox, sys_in=sys_in,progressbar=false);
+        M = multi_point_minimization(Pvec,Tvec, data, X=wt, Xoxides=ox, sys_in="mol",progressbar=false);
 
         # Assign to grid
         for i in 1:Ntp
