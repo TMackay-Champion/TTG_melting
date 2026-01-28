@@ -94,7 +94,14 @@ for (i, bulk_rock) in enumerate(bulk_rocks)
     @assert names(d) == melt_cols "Melt columns in df and data do not match"
     obs = [Float64(d[i, c]) for c in melt_cols]
     #obs_sigma = 0.1 .* obs
-    obs_sigma = [0.5,0.75,0.75,0.75,0.75,1.5,2]
+    #obs_sigma = [0.75,0.75,0.75,0.75,0.75,2,2]
+    #obs_sigma = [1.47, 0.22, 0.28, 3.62, 1.17, 6.52, 6.81] ./ 2 
+    obs_sigma = [1.07, 0.77, 0.93, 1.88, 0.44, 1.59, 2.87]
+    #"melt_K2O", "melt_Na2O", "melt_CaO", "melt_FeO", "melt_MgO", "melt_Al2O3", "melt_SiO2"
+   # obs_sigma = [0.5,0.75,0.75,0.75,0.75,1.5,1.5]
+    #rel_err_factors = [0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.01]
+    #obs_sigma = max.(obs .* rel_err_factors, 0.5)
+
 
     # Calculate Bayesian Statistics
     runBayes(df_corrected, cols, obs, obs_sigma, i; verbose = ifelse(i == 1, true, false))

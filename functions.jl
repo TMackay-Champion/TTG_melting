@@ -3,6 +3,7 @@ using MAGEMin_C
 using CSV
 using DataFrames
 using LogExpFunctions
+using LinearAlgebra
 
 # TMC functions
 include("/Users/pi25809/Library/CloudStorage/OneDrive-UniversityofBristol/software/MAGEMin_read/Fn_MAGEMin_read.jl")
@@ -188,8 +189,8 @@ function log_likelihood_rows(pred_matrix, obs, sigma)
     Nmodels, _ = size(pred_matrix)
     likelihoods = zeros(Nmodels)
     for i = 1:Nmodels
-        data = pred_matrix[i, :]
-        likelihoods[i] = gaussian_loglike(obs, data, sigma)
+        m = pred_matrix[i, :]
+        likelihoods[i] = ilr_log_likelihood(obs, m, sigma)
     end
     return likelihoods
 end
@@ -322,4 +323,61 @@ function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
     heatmap!(ax6, X_vals, P_vals, p_PX')
 
     save("posterior/posterior_model$(filename).png", fig)
+end
+
+
+
+
+"""
+Generates an orthonormal Helmert basis for ILR.
+D: Number of components in the original compositional vector.
+"""
+function ilr_basis(D)
+    V = zeros(D, D-1)
+    for j in 1:D-1
+        V[1:j, j] .= 1.0 / sqrt(j * (j + 1))
+        V[j+1, j] = -j / sqrt(j * (j + 1))
+    end
+    return V
+end
+
+"""
+Performs the ILR transformation using a provided basis V.
+"""
+function ilr_transform(x, V)
+    # Project the log of the composition onto the basis
+    return V' * log.(x)
+end
+
+"""
+Calculates log-likelihood in ILR space with uncertainty propagation.
+"""
+function ilr_log_likelihood(data, model, uncertainty)
+    if any(model .== 0)
+        return -Inf
+    end
+    @assert isapprox(sum(data), 100, atol=1e-8) "Data must sum to 1, got $(sum(data))"
+    @assert isapprox(sum(model), 100, atol=1e-8) "Model must sum to 1, got $(sum(model))"
+    D = length(data)
+    V = ilr_basis(D)
+    
+    # 1. Transform data and model using the same basis
+    z_data  = ilr_transform(data, V)
+    z_model = ilr_transform(model, V)
+    
+    # 2. Propagate independent uncertainties (sigma) to ILR space
+    # Jacobian of ILR transform
+    J = V' * diagm(1 ./ data)
+
+    # Covariance propagation
+    Σx = diagm(uncertainty.^2)
+    Σz = J * Σx * J'
+
+    # ILR-space uncertainties
+    sigma_z = sqrt.(diag(Σz))
+
+    # 3. Compute Gaussian Log-Likelihood
+    # sum(logpdf(Normal(μ, σ), x))
+    dist = Normal.(z_model, sigma_z)
+    return sum(logpdf.(dist, z_data))
 end
