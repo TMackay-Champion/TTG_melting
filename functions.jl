@@ -5,17 +5,23 @@ using DataFrames
 using LogExpFunctions
 using LinearAlgebra
 
-# TMC functions
+# Load MAGEMin_read module, written by TMC
 include("/Users/pi25809/Library/CloudStorage/OneDrive-UniversityofBristol/software/MAGEMin_read/Fn_MAGEMin_read.jl")
 using .MAGEMinUtils
 
-# Function to adjust bulk composition for a given XFe3+
-function BulkXFe3(inputComp_oxides,inputComp,xfe3,db,sys_in)
-    bulk_rock,ox = convertBulk4MAGEMin(inputComp,inputComp_oxides,sys_in,db);
-    idFeO = findall(ox .== "FeO");
-    idO = findall(ox .== "O");
-    bulk_rock[idO] = (xfe3 * bulk_rock[idFeO])/2; # Correct XFe3+
-    return bulk_rock, ox
+# Function to normalize the rows of a dataframe to 100
+function normalize_rows!(df::DataFrame)
+    # select all numeric columns automatically
+    cols = names(df, eltype.(eachcol(df)) .<: Number)
+    # DataFrame → Matrix
+    M = Matrix(df[:, cols])
+    # row sums
+    s = sum(M, dims=2)
+    # normalize rows (NaNs propagate, zero rows become NaN)
+    M .= M ./ s .* 100
+    # write back
+    df[:, cols] = M
+    return df
 end
 
 # Function to create model grid and output as CSV
@@ -64,6 +70,9 @@ function grid3D(T,P,XH2O,composition,sys_in,db,query,csv_path)
             d = run_query(M[i],query)
             if i == 1 && H2Owt == Xuniq[1]
                 println("Data (run 1):", d)
+            end
+            if any(x -> !(x isa AbstractFloat), d) # Helps with troubleshooting
+                println(d)
             end
             grid[row,:] = d
         end
@@ -190,7 +199,11 @@ function log_likelihood_rows(pred_matrix, obs, sigma)
     likelihoods = zeros(Nmodels)
     for i = 1:Nmodels
         m = pred_matrix[i, :]
-        likelihoods[i] = ilr_log_likelihood(obs, m, sigma)
+        if sum(m) == 100
+            likelihoods[i] = ilr_log_likelihood(obs, m, sigma)
+        else
+            likelihoods[i] = gaussian_loglike(obs, m, sigma)
+        end
     end
     return likelihoods
 end
@@ -231,15 +244,20 @@ function normalize_logposterior(loglike)
 end
 
 # Run Bayes grid-search
-function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
+function runBayes(df,cols,col_names,obs,obs_sigma,filename;verbose=false)
     
     # Select columns of interest and remove NaNs
     melt_cols = names(df)[cols]
+    @assert melt_cols == col_names "Wrong columns" 
     if verbose;
         println("Using melt columns: ", melt_cols)
     end
     M_all = Matrix(df[:, melt_cols])
     M_all .= ifelse.(isfinite.(M_all), M_all, 0.0)
+    # Make sure it sums to 100
+    #s = sum(M_all, dims=2)
+    #valid = s .!= 0.0
+    #M_all[vec(valid), :] .= M_all[vec(valid), :] ./ s[vec(valid)] .* 100.0
     M = Matrix(M_all)
     Nmodels, _ = size(M)
 
@@ -325,13 +343,7 @@ function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
     save("posterior/posterior_model$(filename).png", fig)
 end
 
-
-
-
-"""
-Generates an orthonormal Helmert basis for ILR.
-D: Number of components in the original compositional vector.
-"""
+# Generates an orthonormal Helmert basis for ILR.
 function ilr_basis(D)
     V = zeros(D, D-1)
     for j in 1:D-1
@@ -341,23 +353,19 @@ function ilr_basis(D)
     return V
 end
 
-"""
-Performs the ILR transformation using a provided basis V.
-"""
+# Performs the ILR transformation using a provided basis V.
 function ilr_transform(x, V)
     # Project the log of the composition onto the basis
     return V' * log.(x)
 end
 
-"""
-Calculates log-likelihood in ILR space with uncertainty propagation.
-"""
+# Calculates log-likelihood in ILR space with uncertainty propagation.
 function ilr_log_likelihood(data, model, uncertainty)
     if any(model .== 0)
         return -Inf
     end
-    @assert isapprox(sum(data), 100, atol=1e-8) "Data must sum to 1, got $(sum(data))"
-    @assert isapprox(sum(model), 100, atol=1e-8) "Model must sum to 1, got $(sum(model))"
+    @assert isapprox(sum(data), 100, atol=1e-8) "Data must sum to 100, got $(sum(data))"
+    @assert isapprox(sum(model), 100, atol=1e-8) "Model must sum to 100, got $(sum(model))"
     D = length(data)
     V = ilr_basis(D)
     
