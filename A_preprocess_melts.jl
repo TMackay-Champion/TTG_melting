@@ -22,13 +22,25 @@ granites = granites[:, columns]
 normalize_rows!(granites)
 insertcols!(granites, 1, :Sample => granite_sample)
 insertcols!(granites, 2, :Code => granite_code)
-CSV.write("preproc_granites.csv", granites)
+CSV.write("preproc_granites_%wt.csv", granites)
 
 # Prepare mafic compositions
 mafics = filter(:Code => ==("M"), data)
 mafic_sample = mafics[!, :Sample]
 mafic_code   = mafics[!, :HallaSample]
 mafics = mafics[:, columns]
-normalize_rows!(mafics)
-insertcols!(mafics, 1, :Sample => mafic_sample)
-insertcols!(mafics, 2, :Code => mafic_code)
+
+bulk_data = Vector{Float64}[]
+for (i,row) in enumerate(eachrow(mafics))
+    # Get MAGEMin composition
+    bulk_rock, ox = BulkXFe3(columns, collect(row), mafic_xfe3, db, sys_in)
+    if i == 1
+        global oxide_headers = ox 
+    end
+    push!(bulk_data, bulk_rock)
+end
+results_df = DataFrame(reduce(hcat, bulk_data)', oxide_headers)
+insertcols!(results_df, 1, :Sample => mafic_sample)
+insertcols!(results_df, 2, :Code => mafic_code)
+results_df[!, :H2O] .= 0.0
+CSV.write("preproc_mafics_%mol.csv", results_df)

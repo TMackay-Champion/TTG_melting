@@ -25,7 +25,7 @@ function normalize_rows!(df::DataFrame)
 end
 
 # Function to create model grid and output as CSV
-function grid3D(T,P,XH2O,composition,sys_in,db,query,csv_path)
+function grid3D(T,P,XH2O,composition,db,query,csv_path)
     """
     This function creates a 3-D grid over T, P, and XH2O. For each unique value of XH2O, the
     function runs the corresponding P-T values in parallel. This is then looped over each value 
@@ -53,22 +53,22 @@ function grid3D(T,P,XH2O,composition,sys_in,db,query,csv_path)
 
     # Calculate grid
     row = 0
-    for H2Owt in Xuniq
+    for H2Omol in Xuniq
 
         # Create bulk composition
-        ox, wt = renormalize_bulk(composition, H2Owt)
+        ox, mol = renormalize_bulk(composition, H2Omol)
 
         # Run in parallel
-        M = multi_point_minimization(Pvec,Tvec, data, X=wt, Xoxides=ox, sys_in="mol",progressbar=false);
+        M = multi_point_minimization(Pvec,Tvec, data, X=mol, Xoxides=ox, sys_in="mol",progressbar=false);
 
         # Assign to grid
         for i in 1:Ntp
             row += 1
             Tcol[row] = Tvec[i]
             Pcol[row] = Pvec[i]
-            Xcol[row] = H2Owt
+            Xcol[row] = H2Omol
             d = run_query(M[i],query)
-            if i == 1 && H2Owt == Xuniq[1]
+            if i == 1 && H2Omol == Xuniq[1]
                 println("Data (run 1):", d)
             end
             if any(x -> !(x isa AbstractFloat), d) # Helps with troubleshooting
@@ -94,19 +94,19 @@ end
 # Function to re-calculate bulk composition with new H2Owt%.
 function renormalize_bulk(bulk::NamedTuple, newH2O::Real)
     ox  = bulk.oxides
-    wt  = copy(bulk.wt)   # don’t overwrite input
+    mol  = copy(bulk.mol)
     idx = findfirst(==( "H2O" ), ox)  # locate H2O index
 
     # old non-H2O part
-    others = setdiff(1:length(wt), [idx])
-    sum_others = sum(wt[others])
+    others = setdiff(1:length(mol), [idx])
+    sum_others = sum(mol[others])
 
     # rescale others to (100 - newH2O)
     scale = (100.0 - newH2O) / sum_others
-    wt[others] .= wt[others] .* scale
-    wt[idx] = newH2O
-
-    return ox, wt
+    mol[others] .= mol[others] .* scale
+    mol[idx] = newH2O
+    mol = Vector{Float64}(mol)
+    return ox, mol
 end
 
 # Corrects model for minimal saturation with H2O
@@ -193,18 +193,43 @@ function calculate_H2O_molpct(df,TARGET,filename)
     return df_merged
 end
 
-# Compute log-likelihood over predicted matrix
 function log_likelihood_rows(pred_matrix, obs, sigma)
-    Nmodels, _ = size(pred_matrix)
-    likelihoods = zeros(Nmodels)
-    for i = 1:Nmodels
-        m = pred_matrix[i, :]
-        if sum(m) == 100
-            likelihoods[i] = ilr_log_likelihood(obs, m, sigma)
+    # Expect obs to be positive and in the same units as model (we will normalize to proportions)
+    if !(sum(obs) > 0)
+        throw(ArgumentError("obs must have positive sum"))
+    end
+    obs_prop = obs./ sum(obs)                  # normalize once, outside loop
+    sigma_prop = sigma ./ sum(obs)
+    nmodels = size(pred_matrix, 1)
+    likelihoods = Vector{Float64}(undef, nmodels)
+    printed = false
+
+    for (i, row) in enumerate(eachrow(pred_matrix))
+        m = collect(row)                        # ensure a Vector (safe if you need to modify)
+        if any(m .<= 0)
+            likelihoods[i] = -Inf               # model has non-positive component(s) → impossible in log-space
+            continue
+        end
+
+        # normalize to proportions
+        m_prop = m ./ sum(m)
+
+        # print first normalized pair (if desired)
+        if !printed
+            println(m_prop)
+            println(obs_prop)
+            println(sigma_prop)
+            printed = true
+        end
+
+        # choose ILR vs Gaussian based on sum being ~1.0 (proportions)
+        if isapprox(sum(m_prop), 1.0; atol = 1e-8)
+            likelihoods[i] = ilr_log_likelihood(obs_prop, m_prop, sigma_prop)
         else
-            likelihoods[i] = gaussian_loglike(obs, m, sigma)
+            likelihoods[i] = gaussian_loglike(obs_prop, m_prop, sigma_prop)
         end
     end
+
     return likelihoods
 end
 
@@ -244,27 +269,17 @@ function normalize_logposterior(loglike)
 end
 
 # Run Bayes grid-search
-function runBayes(df,cols,col_names,obs,obs_sigma,filename;verbose=false)
+function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
     
-    # Select columns of interest and remove NaNs
-    melt_cols = names(df)[cols]
-    @assert melt_cols == col_names "Wrong columns" 
-    if verbose;
-        println("Using melt columns: ", melt_cols)
-    end
-    M_all = Matrix(df[:, melt_cols])
-    M_all .= ifelse.(isfinite.(M_all), M_all, 0.0)
-    # Make sure it sums to 100
-    #s = sum(M_all, dims=2)
-    #valid = s .!= 0.0
-    #M_all[vec(valid), :] .= M_all[vec(valid), :] ./ s[vec(valid)] .* 100.0
-    M = Matrix(M_all)
+    # Convert model dataframe to matrix
+    M = Matrix(df[:,cols])
     Nmodels, _ = size(M)
 
     # Calculate log-likelihoods and posteriors
     loglike = log_likelihood_rows(M, obs, obs_sigma)
     post = normalize_logposterior(loglike)
-    @assert isapprox(sum(post), 1.0; atol=1e-12) "posterior must sum to 1 (within atol)"
+    s = sum(post)
+    @assert isapprox(s, 1.0; atol=1e-12) "posterior must sum to 1. Got $(s)"
 
     # 1-D marginalize over T, P, and XH2O
     # Here `post[i]` is already the posterior probability of model i.
@@ -313,7 +328,7 @@ function runBayes(df,cols,col_names,obs,obs_sigma,filename;verbose=false)
     # Save posterior table
     df_post = copy(df)
     df_post[!, :posterior] = post
-    CSV.write("posterior/posterior_model$(filename).csv", df_post)
+    CSV.write("posterior/posterior_sample$(filename).csv", df_post)
 
     # Plot
     fig = Figure(size = (1100, 1500))
@@ -340,7 +355,7 @@ function runBayes(df,cols,col_names,obs,obs_sigma,filename;verbose=false)
     ax6 = Axis(fig[3,2], xlabel="XH2O", ylabel="P", title="p(P,X)")
     heatmap!(ax6, X_vals, P_vals, p_PX')
 
-    save("posterior/posterior_model$(filename).png", fig)
+    save("posterior/posterior_sample$(filename).png", fig)
 end
 
 # Generates an orthonormal Helmert basis for ILR.
@@ -361,31 +376,32 @@ end
 
 # Calculates log-likelihood in ILR space with uncertainty propagation.
 function ilr_log_likelihood(data, model, uncertainty)
-    if any(model .== 0)
-        return -Inf
+    # 1. Basic checks & handling zeros
+    if any(model .<= 0) || any(data .<= 0)
+        return -Inf 
     end
-    @assert isapprox(sum(data), 100, atol=1e-8) "Data must sum to 100, got $(sum(data))"
-    @assert isapprox(sum(model), 100, atol=1e-8) "Model must sum to 100, got $(sum(model))"
+
     D = length(data)
     V = ilr_basis(D)
     
-    # 1. Transform data and model using the same basis
-    z_data  = ilr_transform(data, V)
-    z_model = ilr_transform(model, V)
+    # 2. Transform (Work in proportions for stability)
+    z_data  = V' * log.(data)
+    z_model = V' * log.(model)
     
-    # 2. Propagate independent uncertainties (sigma) to ILR space
-    # Jacobian of ILR transform
-    J = V' * diagm(1 ./ data)
-
-    # Covariance propagation
-    Σx = diagm(uncertainty.^2)
+    # 3. Propagate Uncertainty (The Delta Method)
+    # We use x_data (proportions) for the Jacobian
+    J = V' * diagm(1.0 ./ data)
+    
+    # Uncertainty
+    Σx = diagm(uncertainty .^ 2)
     Σz = J * Σx * J'
 
-    # ILR-space uncertainties
-    sigma_z = sqrt.(diag(Σz))
-
-    # 3. Compute Gaussian Log-Likelihood
-    # sum(logpdf(Normal(μ, σ), x))
-    dist = Normal.(z_model, sigma_z)
-    return sum(logpdf.(dist, z_data))
+    # 4. Correct Multivariate Likelihood
+    # Symmetric helps ensure numerical positive-definiteness for MvNormal
+    try
+        dist = MvNormal(z_model, Symmetric(Σz + 1e-9*I))
+        return logpdf(dist, z_data)
+    catch
+        return -Inf
+    end
 end
