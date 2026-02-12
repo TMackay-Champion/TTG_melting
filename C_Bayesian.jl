@@ -14,12 +14,14 @@ oxides = ["SiO2","Al2O3","Fe2O3t","MgO","CaO","Na2O","K2O"]
 
 # Data and data uncertainty
 data = granites[:,oxides];
-filtered_data = data[data.SiO2 .< 72, :]
+TTGs = data[data.SiO2 .< 73, :]
 
 # Median absolute deviation, normalized to robust standard deviation
-d_sigma = map(eachcol(filtered_data)) do col
+d_sigma = map(eachcol(TTGs)) do col
     mad(collect(skipmissing(col));normalize=true)
 end
+println(d_sigma)
+
 
 # Loop over samples
 nSamples = nrow(data)
@@ -34,6 +36,10 @@ for i = 1:nSamples
     for col in oxides_melt # Replace both NaN and Inf with 0.0 for specific columns
         model_dataframe[!, col] .= ifelse.(isfinite.(model_dataframe[!, col]), model_dataframe[!, col], 0.0)
     end
+
+    # Filter
+    Pressure = model_dataframe[!, "P"]
+    model_dataframe = model_dataframe[Pressure .>= 4.0, :]
 
     # Assign data
     d = Float64.(Vector(data[i, :]))

@@ -10,7 +10,7 @@ include("functions.jl")
 
 # Set-up T, P and XH2O ranges, MAGEMin parameters, and variables (query) of interest.
 # Read in starting composition data
-mafics = CSV.read("preproc_mafics_%mol.csv", DataFrame);
+mafics = CSV.read("preproc_mafics_%mol_0.22xfe3.csv", DataFrame);
 samples = mafics[!,"Sample"]
 oxides = ["SiO2","Al2O3","CaO","MgO","FeO","K2O","Na2O","TiO2","O","Cr2O3","H2O"]
 db = "ig"
@@ -30,10 +30,12 @@ query = [
     (:melt, :Al2O3),
     (:melt, :SiO2),
     (:melt, :TiO2),
+    (:melt, :H2O),
     (:melt, :vol),
     (:g, :vol),
     (:cpx, :vol),
     (:amp, :vol),
+    (:plag, :vol),
     (:ru, :vol),
     (:ilm, :vol),
     (:H2O, :wt),

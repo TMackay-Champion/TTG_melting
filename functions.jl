@@ -59,7 +59,7 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path)
         ox, mol = renormalize_bulk(composition, H2Omol)
 
         # Run in parallel
-        M = multi_point_minimization(Pvec,Tvec, data, X=mol, Xoxides=ox, sys_in="mol",progressbar=false);
+        M = multi_point_minimization(Pvec,Tvec, data, X=mol, Xoxides=ox, sys_in="mol",name_solvus=true,progressbar=false);
 
         # Assign to grid
         for i in 1:Ntp
