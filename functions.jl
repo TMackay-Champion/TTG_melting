@@ -25,7 +25,7 @@ function normalize_rows!(df::DataFrame)
 end
 
 # Function to create model grid and output as CSV
-function grid3D(T,P,XH2O,composition,db,query,csv_path)
+function grid3D(T,P,XH2O,composition,db,query,csv_path,D_values, mafic_trace)
     """
     This function creates a 3-D grid over T, P, and XH2O. For each unique value of XH2O, the
     function runs the corresponding P-T values in parallel. This is then looped over each value 
@@ -45,7 +45,7 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path)
     Ntp = length(Tvec)
     Nx  = length(Xuniq)
     N   = Ntp * Nx
-    Q = length(query)
+    Q = length(query) + length(D_values)
     Tcol    = Vector{eltype(T)}(undef, N)
     Pcol    = Vector{eltype(P)}(undef, N)
     Xcol    = Vector{eltype(XH2O)}(undef, N)
@@ -68,13 +68,24 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path)
             Pcol[row] = Pvec[i]
             Xcol[row] = H2Omol
             d = run_query(M[i],query)
-            if i == 1 && H2Omol == Xuniq[1]
-                println("Data (run 1):", d)
-            end
             if any(x -> !(x isa AbstractFloat), d) # Helps with troubleshooting
                 println(d)
             end
-            grid[row,:] = d
+            grid[row,1:length(query)] = d
+
+            # Find trace element concentrations
+            target_index = findfirst(==((:melt, :wt)), query)
+            F = d[target_index]
+            Cl_results = map(keys(D_values)) do element
+                batch_Cl(mafic_trace[element], F, D_values[element])
+                end
+            grid[row, (length(query) + 1):end] = collect(Cl_results)
+
+            #Print to check
+            if i == 1 && H2Omol == Xuniq[1]
+                println("Data (run 1):", grid[row,:])
+            end
+            
         end
     end
     Finalize_MAGEMin(data)
@@ -82,8 +93,10 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path)
     # Build DataFrame
     df = DataFrame(T=Tcol, P=Pcol, XH2O=Xcol)
     names = [string(a, "_", b) for (a, b) in query]
+    trace_names = [string(k) for k in keys(D_values)]
+    all_names = vcat(names, trace_names)
     for j in 1:Q
-        colname = names === nothing ? "grid$(j)" : names[j]
+        colname = names === nothing ? "grid$(j)" : all_names[j]
         df[!, colname] = grid[:,j]
     end
     sort!(df, [:T, :P, :XH2O])
@@ -269,7 +282,7 @@ function normalize_logposterior(loglike)
 end
 
 # Run Bayes grid-search
-function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
+function runBayes(df,cols,obs,obs_sigma,trace_obs, trace_model, include_trace, filename;verbose=false)
     
     # Convert model dataframe to matrix
     M = Matrix(df[:,cols])
@@ -277,7 +290,12 @@ function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
 
     # Calculate log-likelihoods and posteriors
     loglike = log_likelihood_rows(M, obs, obs_sigma)
-    post = normalize_logposterior(loglike)
+    like = loglike
+    if include_trace == 1
+        like_trace = calc_trace_ll(trace_obs, trace_model; rsd=0.1)
+        like = like + like_trace
+    end
+    post = normalize_logposterior(like)
     s = sum(post)
     @assert isapprox(s, 1.0; atol=1e-12) "posterior must sum to 1. Got $(s)"
 
@@ -404,4 +422,77 @@ function ilr_log_likelihood(data, model, uncertainty)
     catch
         return -Inf
     end
+end
+
+# Calculate TTG concentation of element using bulk melting model
+function batch_Cl(C0, F, D)
+    if F <= 0
+        return 0.0
+    end
+    return C0 / (F + D * (1 - F))
+end
+
+
+"""
+    calc_trace_ll(obs, model_mat; rsd=0.1)
+
+Computes the log-likelihood for a matrix of model predictions against 
+an observed vector using a Log-Normal distribution.
+
+- `obs`: Vector (N elements)
+- `model_mat`: Matrix (M rows/steps x N elements)
+"""
+function calc_trace_ll(obs, model_mat; rsd=0.1)
+    # 1. Convert 10% RSD to log-space standard deviation
+    # This is roughly 0.0995 for a 10% RSD
+    σ_log = sqrt(log(1 + rsd^2))
+    
+    # 2. Get dimensions
+    n_rows, n_cols = size(model_mat)
+    ll_results = zeros(n_rows)
+
+    # 3. Pre-calculate log of observed data
+    log_obs = log.(obs)
+
+    for i in 1:n_rows
+        model_row = model_mat[i, :]
+        
+        # Safety check: if any model value is 0 or negative, likelihood is -Inf
+        if any(model_row .<= 0)
+            ll_results[i] = -Inf
+            continue
+        end
+
+        # Calculate log-residuals (Log-Normal approach)
+        residuals = log_obs .- log.(model_row)
+        
+        # Gaussian log-pdf formula
+        # sum(-0.5 * (resid/sigma)^2 - log(sigma * sqrt(2π)))
+        ll_results[i] = sum(-0.5 .* (residuals ./ σ_log).^2 .- log(σ_log * sqrt(2π)))
+    end
+
+    return ll_results
+end
+
+
+"""
+    correct_apatite!(df::DataFrame; factor=1.31)
+
+Corrects the CaO content in a DataFrame by subtracting the CaO hosted in apatite 
+based on P2O5 concentration, then removes the P2O5 column.
+"""
+function correct_apatite!(df::DataFrame; factor=1.31)
+    # 1. Stoichiometric subtraction: CaO_corrected = CaO_total - (1.31 * P2O5)
+    # Use .-= for in-place broadcasted subtraction
+    normalize_rows!(df)
+    df.CaO .-= (df.P2O5 .* factor)
+    
+    # 2. Safety check: Ensure CaO doesn't go negative (common in high-P/low-Ca granites)
+    df.CaO .= max.(df.CaO, 0.0)
+    
+    # 3. Drop the P2O5 column from the DataFrame
+    select!(df, Not(:P2O5))
+    normalize_rows!(df)
+    
+    return df
 end

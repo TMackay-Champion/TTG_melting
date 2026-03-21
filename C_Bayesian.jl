@@ -11,9 +11,12 @@ include("functions.jl")
 granites = CSV.read("preproc_granites_%wt.csv", DataFrame);
 samples = granites[!,"Sample"]
 oxides = ["SiO2","Al2O3","Fe2O3t","MgO","CaO","Na2O","K2O"]
+trace_elements = ["Th"]
+include_trace = 0; # 1 = yes, else = no
 
 # Data and data uncertainty
 data = granites[:,oxides];
+trace_data = granites[:,trace_elements]
 TTGs = data[data.SiO2 .< 73, :]
 
 # Median absolute deviation, normalized to robust standard deviation
@@ -36,16 +39,25 @@ for i = 1:nSamples
     for col in oxides_melt # Replace both NaN and Inf with 0.0 for specific columns
         model_dataframe[!, col] .= ifelse.(isfinite.(model_dataframe[!, col]), model_dataframe[!, col], 0.0)
     end
+    trace_model = CSV.read("minimally_saturated/sample_$(i).csv", DataFrame)
+    trace_model = trace_model[:,trace_elements]
+    @assert (names(trace_data) == names(trace_model))
+        for col in trace_elements # Replace both NaN and Inf with 0.0 for specific columns
+        trace_model[!, col] .= ifelse.(isfinite.(trace_model[!, col]), trace_model[!, col], 0.0)
+    end
+    trace_model = Matrix(trace_model)
 
     # Filter
     Pressure = model_dataframe[!, "P"]
     model_dataframe = model_dataframe[Pressure .>= 4.0, :]
+    trace_model = trace_model[Pressure .>= 4.0,:]
 
     # Assign data
-    d = Float64.(Vector(data[i, :]))
+    d = Float64.(Vector(data[i, :])) # Major elements
+    trace_obs = Float64.(Vector(trace_data[i, :]))
 
     # Calculate Bayesian Statistics
-    runBayes(model_dataframe, oxides_melt, d, d_sigma, i; verbose = ifelse(i == 1, true, false))
+    runBayes(model_dataframe, oxides_melt, d, d_sigma, trace_obs, trace_model, include_trace, i; verbose = ifelse(i == 1, true, false))
 
 end
 

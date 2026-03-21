@@ -7,7 +7,8 @@ using CairoMakie
 include("functions.jl")
 
 # Load data
-columns = ["SiO2","TiO2","Al2O3","Fe2O3t","MgO","CaO","Na2O","K2O"]
+columns = ["SiO2","TiO2","Al2O3","Fe2O3t","MgO","CaO","Na2O","K2O","P2O5"]
+trace_elements = ["Th", "Rb", "Sr", "Ta", "Y"]
 sys_in = "wt"
 mafic_xfe3 = 0.22
 db = "ig"
@@ -18,19 +19,23 @@ data = CSV.read(file, DataFrame);
 granites = filter(:Code => ==("G"), data)
 granite_sample = granites[!, :Sample]
 granite_code   = granites[!, :HallaSample]
-granites = granites[:, columns]
-normalize_rows!(granites)
-insertcols!(granites, 1, :Sample => granite_sample)
-insertcols!(granites, 2, :Code => granite_code)
-CSV.write("preproc_granites_%wt.csv", granites)
+granite_comp = granites[:, columns]
+granite_comp = correct_apatite!(granite_comp)
+insertcols!(granite_comp, 1, :Sample => granite_sample)
+insertcols!(granite_comp, 2, :Code => granite_code)
+for el in trace_elements
+    insertcols!(granite_comp, el => granites[:, el])
+end
+CSV.write("preproc_granites_%wt.csv", granite_comp)
 
 # Prepare mafic compositions
 mafics = filter(:Code => ==("M"), data)
-mafic_columns = copy(columns)
-mafic_columns = replace.(mafic_columns, r"t$" => "")
 mafic_sample = mafics[!, :Sample]
 mafic_code   = mafics[!, :HallaSample]
 mafics = mafics[:, columns]
+mafics = correct_apatite!(mafics)
+mafic_columns = names(mafics)
+mafic_columns = replace.(mafic_columns, r"t$" => "")
 
 bulk_data = Vector{Float64}[]
 for (i,row) in enumerate(eachrow(mafics))
