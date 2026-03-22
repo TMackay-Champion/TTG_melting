@@ -25,7 +25,7 @@ function normalize_rows!(df::DataFrame)
 end
 
 # Function to create model grid and output as CSV
-function grid3D(T,P,XH2O,composition,db,query,csv_path,D_values, mafic_trace)
+function grid3D(T,P,XH2O,composition,db,query,csv_path)
     """
     This function creates a 3-D grid over T, P, and XH2O. For each unique value of XH2O, the
     function runs the corresponding P-T values in parallel. This is then looped over each value 
@@ -45,7 +45,7 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path,D_values, mafic_trace)
     Ntp = length(Tvec)
     Nx  = length(Xuniq)
     N   = Ntp * Nx
-    Q = length(query) + length(D_values)
+    Q = length(query)
     Tcol    = Vector{eltype(T)}(undef, N)
     Pcol    = Vector{eltype(P)}(undef, N)
     Xcol    = Vector{eltype(XH2O)}(undef, N)
@@ -73,14 +73,6 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path,D_values, mafic_trace)
             end
             grid[row,1:length(query)] = d
 
-            # Find trace element concentrations
-            target_index = findfirst(==((:melt, :wt)), query)
-            F = d[target_index]
-            Cl_results = map(keys(D_values)) do element
-                batch_Cl(mafic_trace[element], F, D_values[element])
-                end
-            grid[row, (length(query) + 1):end] = collect(Cl_results)
-
             #Print to check
             if i == 1 && H2Omol == Xuniq[1]
                 println("Data (run 1):", grid[row,:])
@@ -93,10 +85,8 @@ function grid3D(T,P,XH2O,composition,db,query,csv_path,D_values, mafic_trace)
     # Build DataFrame
     df = DataFrame(T=Tcol, P=Pcol, XH2O=Xcol)
     names = [string(a, "_", b) for (a, b) in query]
-    trace_names = [string(k) for k in keys(D_values)]
-    all_names = vcat(names, trace_names)
     for j in 1:Q
-        colname = names === nothing ? "grid$(j)" : all_names[j]
+        colname = names === nothing ? "grid$(j)" : names[j]
         df[!, colname] = grid[:,j]
     end
     sort!(df, [:T, :P, :XH2O])
@@ -176,7 +166,7 @@ function calculate_H2O_molpct(df,TARGET,filename)
         )
 
     end
-    CSV.write("solidus_info/$(filename)", minSat)
+    CSV.write("models/solidus_info_$(filename)", minSat)
 
     # ============================================================
     # STEP 3: Remove areas of P-T-XH2O for which XH2O > XH2O_min
@@ -202,7 +192,7 @@ function calculate_H2O_molpct(df,TARGET,filename)
 
     # 5. Remove the temporary threshold column
     select!(df_merged, Not(:XH2O_min))
-    CSV.write("minimally_saturated/$(filename)", df_merged)
+    CSV.write("models/minimally_saturated_$(filename)", df_merged)
     return df_merged
 end
 
@@ -282,7 +272,7 @@ function normalize_logposterior(loglike)
 end
 
 # Run Bayes grid-search
-function runBayes(df,cols,obs,obs_sigma,trace_obs, trace_model, include_trace, filename;verbose=false)
+function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
     
     # Convert model dataframe to matrix
     M = Matrix(df[:,cols])
@@ -290,12 +280,7 @@ function runBayes(df,cols,obs,obs_sigma,trace_obs, trace_model, include_trace, f
 
     # Calculate log-likelihoods and posteriors
     loglike = log_likelihood_rows(M, obs, obs_sigma)
-    like = loglike
-    if include_trace == 1
-        like_trace = calc_trace_ll(trace_obs, trace_model; rsd=0.1)
-        like = like + like_trace
-    end
-    post = normalize_logposterior(like)
+    post = normalize_logposterior(loglike)
     s = sum(post)
     @assert isapprox(s, 1.0; atol=1e-12) "posterior must sum to 1. Got $(s)"
 
@@ -373,7 +358,7 @@ function runBayes(df,cols,obs,obs_sigma,trace_obs, trace_model, include_trace, f
     ax6 = Axis(fig[3,2], xlabel="XH2O", ylabel="P", title="p(P,X)")
     heatmap!(ax6, X_vals, P_vals, p_PX')
 
-    save("posterior/posterior_sample$(filename).png", fig)
+    save("posterior/posterior_$(filename).png", fig)
 end
 
 # Generates an orthonormal Helmert basis for ILR.
