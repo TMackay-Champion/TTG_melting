@@ -591,7 +591,7 @@ function plotDensities(T_range,P_range,
     ax1 = Axis(fig[1, 1],
         xlabel = "Temperature (°C)",
         ylabel = "Pressure (kbar)",
-        title = "A: Bulk density of [TTG + protolith] vs. mantle\n Δρ > 0 => TTG system will sink in mantle", titlealign = :left, titlesize = 18)
+        title = "A", titlealign = :left, titlesize = 18)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     max_abs = maximum(filter(!isnan, abs.(den1)))
@@ -607,7 +607,7 @@ function plotDensities(T_range,P_range,
     ax1 = Axis(fig[1, 3],
         xlabel = "Temperature (°C)",
         ylabel = "Pressure (kbar)",
-        title = "B: Bulk density of [TTG + protolith] vs. mafic\n Δρ > 0 => TTG system won't rise in crust", titlealign = :left, titlesize = 18)
+        title = "B", titlealign = :left, titlesize = 18)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     max_abs = maximum(filter(!isnan, abs.(den1)))
@@ -622,7 +622,7 @@ function plotDensities(T_range,P_range,
     ax1 = Axis(fig[2, 1],
         xlabel = "Temperature (°C)",
         ylabel = "Pressure (kbar)",
-        title = "C: Bulk density of restites vs. mantle\n Δρ > 0 => Restite sinks into mantle, driving long-term differentiation", titlealign = :left, titlesize = 18)
+        title = "C", titlealign = :left, titlesize = 18)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     max_abs = maximum(filter(!isnan, abs.(den1)))
@@ -637,7 +637,7 @@ function plotDensities(T_range,P_range,
     ax1 = Axis(fig[2, 3],
         xlabel = "Temperature (°C)",
         ylabel = "Pressure (kbar)",
-        title = "D: Continental formation (1 = Yes, 0 = No). Clear overlap with TTGs.", titlealign = :left, titlesize = 18)
+        title = "D", titlealign = :left, titlesize = 18)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     hm1 = heatmap!(ax1, T_range, P_range, den1',
