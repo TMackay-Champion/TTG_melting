@@ -116,7 +116,7 @@ end
 function calculate_H2O_molpct(df,TARGET,filename)
 
     # If your column names differ, rename them here:
-    rename!(df, Dict("melt_vol" => "melt_volpct", "H2O_mol" => "H2O_molpct_rock"))
+    rename!(df, "melt_vol" => "melt_volpct", "H2O_mol" => "H2O_molpct_rock")
 
     # Ensure numeric (CSV.read usually does this, but just in case)
     for c in (:T, :P, :XH2O, :melt_volpct, :H2O_molpct_rock)
@@ -128,36 +128,34 @@ function calculate_H2O_molpct(df,TARGET,filename)
     # Definition used here:
     #   For each (P, XH2O), choose the *lowest T* where melt_volpct > 0
     # ============================================================
-    df_melt = filter(:melt_volpct => >(0.0), df)
+    #df_melt = filter(:melt_volpct => >(0.0), df)
 
-    sort!(df_melt, [:P, :XH2O, :T])
-
+    sort!(df, [:P, :XH2O, :T])
     solidus_sub = combine(groupby(df, [:P, :XH2O])) do g
-        # g is sorted by T ascending within each (P, XH2O)
-        melt = g.melt_volpct
-
-        # index of first suprasolidus point
-        i = findfirst(x -> x > 0, melt)
-
-        if i === nothing
-            # never melts in this column; choose highest T available (still subsolidus)
-            g[end, [:T, :P, :XH2O, :melt_volpct, :H2O_molpct_rock]]
-        elseif i == 1
-            # already melting at the lowest T in the group; no subsolidus point exists
-            DataFrame(T=missing, P=g.P[1], XH2O=g.XH2O[1],
-                    melt_volpct=missing, H2O_molpct_rock=missing)
+        # Find where melting STARTS
+        idx = findfirst(x -> x > 0.0, g.melt_volpct)
+        
+        if isnothing(idx)
+            # Never melts in this P-X column
+            return (T=missing, P=g.P[1], XH2O=g.XH2O[1], H2O_molpct_rock=missing)
+        elseif idx == 1
+            # Already melting at the start (no subsolidus point)
+            return (T=g.T[1], P=g.P[1], XH2O=g.XH2O[1], H2O_molpct_rock=g.H2O_molpct_rock[1])
         else
-            # the point immediately below onset
-            g[i-1, [:T, :P, :XH2O, :melt_volpct, :H2O_molpct_rock]]
+            # SUCCESS: This is the point immediately BELOW the onset of melting
+            return (T=g.T[idx-1], P=g.P[1], XH2O=g.XH2O[idx-1], H2O_molpct_rock=g.H2O_molpct_rock[idx-1])
         end
     end
 
     # ============================================================
     # STEP 2: For each (T, P), find XH2O such that H2O_molpct_rock > 0.01
     # ============================================================
-    minSat = combine(groupby(solidus_sub, :P)) do subdf
+    minSat = combine(groupby(sort(solidus_sub, [:P, :XH2O]), :P)) do subdf
         # findfirst returns the index of the first row matching the condition
-        idx = findfirst(x -> x > TARGET, subdf.H2O_molpct_rock)
+        idx = findfirst(x -> !ismissing(x) && x > TARGET, subdf.H2O_molpct_rock)
+        if isnothing(idx)
+            @warn "No value exceeds TARGET at this pressure" P=subdf.P[1] TARGET=TARGET
+        end
         
         # Return the XH2O value at that index, or missing if not found
         return (
@@ -227,7 +225,7 @@ function log_likelihood_rows(pred_matrix, obs, sigma)
 
         # choose ILR vs Gaussian based on sum being ~1.0 (proportions)
         if isapprox(sum(m_prop), 1.0; atol = 1e-8)
-            likelihoods[i] = ilr_log_likelihood(obs_prop, m_prop, sigma_prop)
+            likelihoods[i] = ilr_log_likelihood(obs, sigma, m)
         else
             likelihoods[i] = gaussian_loglike(obs_prop, m_prop, sigma_prop)
         end
@@ -361,52 +359,105 @@ function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
     save("posterior/posterior_$(filename).png", fig)
 end
 
-# Generates an orthonormal Helmert basis for ILR.
-function ilr_basis(D)
-    V = zeros(D, D-1)
+# # Generates an orthonormal Helmert basis for ILR.
+# function ilr_basis(D)
+#     V = zeros(D, D-1)
+#     for j in 1:D-1
+#         V[1:j, j] .= 1.0 / sqrt(j * (j + 1))
+#         V[j+1, j] = -j / sqrt(j * (j + 1))
+#     end
+#     return V
+# end
+
+# # Performs the ILR transformation using a provided basis V.
+# function ilr_transform(x, V)
+#     # Project the log of the composition onto the basis
+#     return V' * log.(x)
+# end
+
+# # Calculates log-likelihood in ILR space with uncertainty propagation.
+# function ilr_log_likelihood(data, model, uncertainty)
+#     # 1. Basic checks & handling zeros
+#     if any(model .<= 0) || any(data .<= 0)
+#         return -Inf 
+#     end
+
+#     D = length(data)
+#     V = ilr_basis(D)
+    
+#     # 2. Transform (Work in proportions for stability)
+#     z_data  = V' * log.(data)
+#     z_model = V' * log.(model)
+    
+#     # 3. Propagate Uncertainty (The Delta Method)
+#     # We use x_data (proportions) for the Jacobian
+#     J = V' * diagm(1.0 ./ data)
+    
+#     # Uncertainty
+#     Σx = diagm(uncertainty .^ 2)
+#     Σz = J * Σx * J'
+
+#     # 4. Correct Multivariate Likelihood
+#     # Symmetric helps ensure numerical positive-definiteness for MvNormal
+#     try
+#         dist = MvNormal(z_model, Symmetric(Σz + 1e-9*I))
+#         return logpdf(dist, z_data)
+#     catch
+#         return -Inf
+#     end
+# end
+function ilr_basis(D::Int)
+    V = zeros(Float64, D, D-1)
     for j in 1:D-1
         V[1:j, j] .= 1.0 / sqrt(j * (j + 1))
-        V[j+1, j] = -j / sqrt(j * (j + 1))
+        V[j+1, j]  = -sqrt(j / (j + 1))
     end
     return V
 end
 
-# Performs the ILR transformation using a provided basis V.
-function ilr_transform(x, V)
-    # Project the log of the composition onto the basis
+function closure(w::AbstractVector)
+    return w ./ sum(w)
+end
+
+function ilr_transform(x::AbstractVector, V::Matrix)
     return V' * log.(x)
 end
 
-# Calculates log-likelihood in ILR space with uncertainty propagation.
-function ilr_log_likelihood(data, model, uncertainty)
-    # 1. Basic checks & handling zeros
-    if any(model .<= 0) || any(data .<= 0)
-        return -Inf 
-    end
+function jacobian_ilr_wrt_w(w::AbstractVector, V::Matrix)
+    D = length(w)
+    s = sum(w)
+    x = w ./ s
+    # More efficient construction (no transpose allocation)
+    J_closure = (I(D) .- x * ones(1, D)) ./ s
+    # Use Diagonal instead of diagm
+    J_log = Diagonal(1.0 ./ x)
+    return V' * J_log * J_closure
+end
 
-    D = length(data)
+function propagate_covariance(w::AbstractVector, σ_w::AbstractVector, V::Matrix)
+    J = jacobian_ilr_wrt_w(w, V)
+    # Use Diagonal instead of diagm
+    Σw = Diagonal(σ_w .^ 2)
+    return J * Σw * J'
+end
+
+function ilr_log_likelihood(
+    wt_data  :: AbstractVector,
+    σ_wt     :: AbstractVector,
+    wt_model :: AbstractVector
+)
+    any(wt_data  .<= 0) && return -Inf
+    any(wt_model .<= 0) && return -Inf
+    any(σ_wt     .<= 0) && return -Inf
+    D = length(wt_data)
     V = ilr_basis(D)
-    
-    # 2. Transform (Work in proportions for stability)
-    z_data  = V' * log.(data)
-    z_model = V' * log.(model)
-    
-    # 3. Propagate Uncertainty (The Delta Method)
-    # We use x_data (proportions) for the Jacobian
-    J = V' * diagm(1.0 ./ data)
-    
-    # Uncertainty
-    Σx = diagm(uncertainty .^ 2)
-    Σz = J * Σx * J'
-
-    # 4. Correct Multivariate Likelihood
-    # Symmetric helps ensure numerical positive-definiteness for MvNormal
-    try
-        dist = MvNormal(z_model, Symmetric(Σz + 1e-9*I))
-        return logpdf(dist, z_data)
-    catch
-        return -Inf
-    end
+    z_data  = ilr_transform(closure(wt_data),  V)
+    z_model = ilr_transform(closure(wt_model), V)
+    Σz = propagate_covariance(wt_data, σ_wt, V)
+    ϵ = max(1e-12, 1e-9 * tr(Σz) / (D - 1))
+    Σz_reg = Symmetric(Σz + ϵ * I)
+    isposdef(Σz_reg) || return -Inf
+    return logpdf(MvNormal(z_model, Σz_reg), z_data)
 end
 
 # Calculate TTG concentation of element using bulk melting model
@@ -480,4 +531,122 @@ function correct_apatite!(df::DataFrame; factor=1.31)
     normalize_rows!(df)
     
     return df
+end
+
+# Plotting geotherms + sample points
+function add_geotherm_and_regions!(ax, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    # --- Geotherms ---
+    for (g, style) in [(400, :dash), (1700, :dot)]
+        Tmin, Tmax = 300, 1400
+        Pmin = 10 * (Tmin / g)
+        Pmax = 10 * (Tmax / g)
+
+        lines!(ax, [Tmin, Tmax], [Pmin, Pmax],
+            color = :blue,
+            linestyle = style,
+            linewidth = 2,
+            label = "$(g)°C/GPa"
+        )
+    end
+    # --- Regions ---
+    regions = [
+        (800, 950, 10, 18, :red, "Palin et al. source conditions"),
+        (850, 1100, 10, 25, :green, "Moyen & Stevens source conditions")
+    ]
+    for (Tmin, Tmax, Pmin, Pmax, color, label) in regions
+        Ta = [Tmin, Tmin, Tmax, Tmax]
+        Pa = [Pmin, Pmax, Pmax, Pmin]
+
+        poly!(ax, Ta, Pa,
+            color = (color, 0.5),
+            strokecolor = color,
+            label = label
+        )
+    end
+    # --- PT points ---
+    rangebars!(ax, T_med, P_q1, P_q3, color = (:black, 0.4))                     # vertical bars at T_med
+    rangebars!(ax, P_med, T_q1, T_q3, direction = :x, color = (:black, 0.4))     # horizontal bars at P_med
+    scatter!(ax, T_med, P_med, color = :black, markersize = 12, label = "Inari Sample P-T")
+    text!(ax, T_med, P_med, text = string.(sample_numbers), color = :white, fontsize = 10, offset = (4, 4))
+end
+
+# Plot heatmaps
+function plotDensities(T_range,P_range,
+                T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers,
+                ρ_mantle, ρ_mafic, ρ_sys, ρ_restite; filename = "densityHeatmap.pdf")
+
+    # Data cleaning
+    replace!(ρ_restite, 0.0 => NaN)
+    replace!(ρ_mantle, 0.0 => NaN)
+    replace!(ρ_sys, 0.0 => NaN)
+
+    # Mask
+    mask = Int.((ρ_restite .> ρ_mantle) .& (ρ_sys .< ρ_mantle)) .& (ρ_sys .> ρ_mafic);
+
+    # Figure set-up
+    fig = Figure(size = (1400, 1200))
+
+    # Plot A (ρ_sys vs. ρ_mantle)
+    den1 = ρ_sys .- ρ_mantle
+    ax1 = Axis(fig[1, 1],
+        xlabel = "Temperature (°C)",
+        ylabel = "Pressure (kbar)",
+        title = "A: Bulk density of [TTG + protolith] vs. mantle\n Δρ > 0 => TTG system will sink in mantle", titlealign = :left, titlesize = 18)
+    ylims!(ax1, extrema(P_range))
+    xlims!(ax1, extrema(T_range))
+    max_abs = maximum(filter(!isnan, abs.(den1)))
+    hm1 = heatmap!(ax1, T_range, P_range, den1',
+        colormap = :balance, colorrange = (-max_abs, max_abs))
+    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
+    Colorbar(fig[1, 2], hm1, label = "ρ(System) - ρ(Mantle) (kg/m³)")
+    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    axislegend(ax1, position = :lt, labelsize = 15)
+
+    # Plot B (ρ_sys vs. ρ_mafic)
+    den1 = ρ_sys .- ρ_mafic
+    ax1 = Axis(fig[1, 3],
+        xlabel = "Temperature (°C)",
+        ylabel = "Pressure (kbar)",
+        title = "B: Bulk density of [TTG + protolith] vs. mafic\n Δρ > 0 => TTG system won't rise in crust", titlealign = :left, titlesize = 18)
+    ylims!(ax1, extrema(P_range))
+    xlims!(ax1, extrema(T_range))
+    max_abs = maximum(filter(!isnan, abs.(den1)))
+    hm1 = heatmap!(ax1, T_range, P_range, den1',
+        colormap = :balance, colorrange = (-max_abs, max_abs))
+    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
+    Colorbar(fig[1, 4], hm1, label = "ρ(System) - ρ(Mafic) (kg/m³)")
+    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+
+    # Plot C (ρ_restite vs. ρ_mantle)
+    den1 = ρ_restite .- ρ_mantle
+    ax1 = Axis(fig[2, 1],
+        xlabel = "Temperature (°C)",
+        ylabel = "Pressure (kbar)",
+        title = "C: Bulk density of restites vs. mantle\n Δρ > 0 => Restite sinks into mantle, driving long-term differentiation", titlealign = :left, titlesize = 18)
+    ylims!(ax1, extrema(P_range))
+    xlims!(ax1, extrema(T_range))
+    max_abs = maximum(filter(!isnan, abs.(den1)))
+    hm1 = heatmap!(ax1, T_range, P_range, den1',
+        colormap = :balance, colorrange = (-max_abs, max_abs))
+    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
+    Colorbar(fig[2, 2], hm1, label = "ρ(Restites) - ρ(Mantle) (kg/m³)")
+    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+
+    # Plot D (mask)
+    den1 = mask
+    ax1 = Axis(fig[2, 3],
+        xlabel = "Temperature (°C)",
+        ylabel = "Pressure (kbar)",
+        title = "D: Continental formation (1 = Yes, 0 = No). Clear overlap with TTGs.", titlealign = :left, titlesize = 18)
+    ylims!(ax1, extrema(P_range))
+    xlims!(ax1, extrema(T_range))
+    hm1 = heatmap!(ax1, T_range, P_range, den1',
+        colormap = :magma)
+    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
+    Colorbar(fig[2, 4], hm1)
+    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+
+    # Save
+    save("RESULTS/$(filename)", fig)
+    display(fig)
 end

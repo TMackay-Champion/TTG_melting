@@ -31,6 +31,12 @@ d_sigma = map(eachcol(data)) do col
     mad(col; normalize=true).*0.5
     #0.05 .* mean(col)
 end
+#y_min = [-14.20, -5.89, -0.46, 0.28, -3.70, -1.15, -1.71]
+#y_max = [5.30, 3.23, 3.07, 1.79, 1.41, 3.24, 4.55]
+#d_sigma = max.(abs.(y_min), abs.(y_max))./2
+d_sigma[1] = max(d_sigma[1], 5)
+#d_sigma = [4.4, 3.1, 0.9, 1.1, 1.6, 1.1, 0.5]
+#d_sigma = [5, 1.3, 1.2, 1.3, 1.2, 1.1, 0.4]
 println(d_sigma)
 
 # Loop over samples

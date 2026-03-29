@@ -6,7 +6,7 @@ using Statistics
 using CairoMakie
 include("functions.jl")
 
-# Run using julia --project=. --threads=10 B_create_models.jl
+# Run using julia --project=. --threads=10 ScriptB_create_models.jl
 
 # Set-up T, P and XH2O ranges, MAGEMin parameters, and variables (query) of interest.
 # Read in starting composition data
@@ -17,9 +17,9 @@ db = "ig"
 sys_in = "mol"
 
 # Grid
-n = 10
+n = 50
 T    = collect(range(600.0, 1350.0; length=n))
-P    = collect(range(2.0, 31.0; length=n))
+P    = collect(range(4.0, 30.0; length=n))
 XH2O    = collect(range(0.0, 9.0; length=n))
 
 query = [
