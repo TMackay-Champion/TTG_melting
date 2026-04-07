@@ -359,53 +359,6 @@ function runBayes(df,cols,obs,obs_sigma,filename;verbose=false)
     save("posterior/posterior_$(filename).png", fig)
 end
 
-# # Generates an orthonormal Helmert basis for ILR.
-# function ilr_basis(D)
-#     V = zeros(D, D-1)
-#     for j in 1:D-1
-#         V[1:j, j] .= 1.0 / sqrt(j * (j + 1))
-#         V[j+1, j] = -j / sqrt(j * (j + 1))
-#     end
-#     return V
-# end
-
-# # Performs the ILR transformation using a provided basis V.
-# function ilr_transform(x, V)
-#     # Project the log of the composition onto the basis
-#     return V' * log.(x)
-# end
-
-# # Calculates log-likelihood in ILR space with uncertainty propagation.
-# function ilr_log_likelihood(data, model, uncertainty)
-#     # 1. Basic checks & handling zeros
-#     if any(model .<= 0) || any(data .<= 0)
-#         return -Inf 
-#     end
-
-#     D = length(data)
-#     V = ilr_basis(D)
-    
-#     # 2. Transform (Work in proportions for stability)
-#     z_data  = V' * log.(data)
-#     z_model = V' * log.(model)
-    
-#     # 3. Propagate Uncertainty (The Delta Method)
-#     # We use x_data (proportions) for the Jacobian
-#     J = V' * diagm(1.0 ./ data)
-    
-#     # Uncertainty
-#     Σx = diagm(uncertainty .^ 2)
-#     Σz = J * Σx * J'
-
-#     # 4. Correct Multivariate Likelihood
-#     # Symmetric helps ensure numerical positive-definiteness for MvNormal
-#     try
-#         dist = MvNormal(z_model, Symmetric(Σz + 1e-9*I))
-#         return logpdf(dist, z_data)
-#     catch
-#         return -Inf
-#     end
-# end
 function ilr_basis(D::Int)
     V = zeros(Float64, D, D-1)
     for j in 1:D-1
@@ -444,8 +397,8 @@ end
 function ilr_log_likelihood(
     wt_data  :: AbstractVector,
     σ_wt     :: AbstractVector,
-    wt_model :: AbstractVector
-)
+    wt_model :: AbstractVector)
+
     any(wt_data  .<= 0) && return -Inf
     any(wt_model .<= 0) && return -Inf
     any(σ_wt     .<= 0) && return -Inf
@@ -468,16 +421,8 @@ function batch_Cl(C0, F, D)
     return C0 / (F + D * (1 - F))
 end
 
-
-"""
-    calc_trace_ll(obs, model_mat; rsd=0.1)
-
-Computes the log-likelihood for a matrix of model predictions against 
-an observed vector using a Log-Normal distribution.
-
-- `obs`: Vector (N elements)
-- `model_mat`: Matrix (M rows/steps x N elements)
-"""
+# Computes the log-likelihood for a matrix of model predictions against 
+# an observed vector using a Log-Normal distribution.
 function calc_trace_ll(obs, model_mat; rsd=0.1)
     # 1. Convert 10% RSD to log-space standard deviation
     # This is roughly 0.0995 for a 10% RSD
@@ -510,13 +455,7 @@ function calc_trace_ll(obs, model_mat; rsd=0.1)
     return ll_results
 end
 
-
-"""
-    correct_apatite!(df::DataFrame; factor=1.31)
-
-Corrects the CaO content in a DataFrame by subtracting the CaO hosted in apatite 
-based on P2O5 concentration, then removes the P2O5 column.
-"""
+# Corrects the CaO content by subtracting the CaO hosted in apatite
 function correct_apatite!(df::DataFrame; factor=1.31)
     # 1. Stoichiometric subtraction: CaO_corrected = CaO_total - (1.31 * P2O5)
     # Use .-= for in-place broadcasted subtraction
@@ -533,120 +472,388 @@ function correct_apatite!(df::DataFrame; factor=1.31)
     return df
 end
 
-# Plotting geotherms + sample points
-function add_geotherm_and_regions!(ax, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
-    # --- Geotherms ---
-    for (g, style) in [(400, :dash), (1700, :dot)]
-        Tmin, Tmax = 300, 1400
-        Pmin = 10 * (Tmin / g)
-        Pmax = 10 * (Tmax / g)
 
-        lines!(ax, [Tmin, Tmax], [Pmin, Pmax],
-            color = :blue,
-            linestyle = style,
-            linewidth = 2,
-            label = "$(g)°C/GPa"
-        )
-    end
+# Plotting geotherms + sample points
+function add_regions!(ax, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
     # --- Regions ---
     regions = [
-        (800, 950, 10, 18, :red, "Palin et al. source conditions"),
-        (850, 1100, 10, 25, :green, "Moyen & Stevens source conditions")
+        (800, 950, 1.0, 1.8, :red, "Palin et al. source conditions"),
+        (850, 1100, 1.0, 2.5, :green, "Moyen & Stevens source conditions")
     ]
     for (Tmin, Tmax, Pmin, Pmax, color, label) in regions
         Ta = [Tmin, Tmin, Tmax, Tmax]
         Pa = [Pmin, Pmax, Pmax, Pmin]
 
         poly!(ax, Ta, Pa,
-            color = (color, 0.5),
+            color = (:transparent, 0.0),
             strokecolor = color,
-            label = label
+            strokewidth = 3,
+            linestyle = :dash,                
         )
     end
     # --- PT points ---
     rangebars!(ax, T_med, P_q1, P_q3, color = (:black, 0.4))                     # vertical bars at T_med
     rangebars!(ax, P_med, T_q1, T_q3, direction = :x, color = (:black, 0.4))     # horizontal bars at P_med
-    scatter!(ax, T_med, P_med, color = :black, markersize = 12, label = "Inari Sample P-T")
+    scatter!(ax, T_med, P_med, color = :black, markersize = 12)
     text!(ax, T_med, P_med, text = string.(sample_numbers), color = :white, fontsize = 10, offset = (4, 4))
 end
 
 # Plot heatmaps
 function plotDensities(T_range,P_range,
+                grad1, grad2,
+                meltComps,meltWT, oxides,
+                g_wt, amp_wt,
                 T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers,
-                ρ_mantle, ρ_mafic, ρ_sys, ρ_restite; filename = "densityHeatmap.pdf")
+                ρ_mantle, ρ_sys, ρ_restite,
+                mask; filename = "densityHeatmap.pdf")
 
     # Data cleaning
+    P_range /= 10
+    P_med /= 10
+    P_q1 /= 10
+    P_q3 /= 10
     replace!(ρ_restite, 0.0 => NaN)
     replace!(ρ_mantle, 0.0 => NaN)
     replace!(ρ_sys, 0.0 => NaN)
 
-    # Mask
-    mask = Int.((ρ_restite .> ρ_mantle) .& (ρ_sys .< ρ_mantle)) .& (ρ_sys .> ρ_mafic);
+    # Add geotherms
+    T_geotherm1 = grad1 .* P_range
+    T_geotherm2 = grad2 .* P_range
 
     # Figure set-up
     fig = Figure(size = (1400, 1200))
+    valid = Float64.(isfinite.(mask')) 
+
 
     # Plot A (ρ_sys vs. ρ_mantle)
-    den1 = ρ_sys .- ρ_mantle
+    den1 = ρ_sys - ρ_mantle
     ax1 = Axis(fig[1, 1],
         xlabel = "Temperature (°C)",
-        ylabel = "Pressure (kbar)",
-        title = "A", titlealign = :left, titlesize = 18)
+        ylabel = "Pressure (GPa)",
+        title = "A", titlealign = :left, titlesize = 20)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     max_abs = maximum(filter(!isnan, abs.(den1)))
     hm1 = heatmap!(ax1, T_range, P_range, den1',
         colormap = :balance, colorrange = (-max_abs, max_abs))
-    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
+    contour!(ax1, T_range, P_range, (den1'); 
+        color = :black, 
+        linewidth = 2, 
+        labels = false,
+        labelcolor = :black, 
+        labelsize = 12,
+        levels = [0.0], 
+        label = "Neutral Buoyancy"       
+    )
+    contour!(ax1, T_range, P_range, valid,
+        color = :teal,
+        linestyle = :dash, linewidth = 3, levels = [0.5], label = "Outline (D)")
     Colorbar(fig[1, 2], hm1, label = "ρ(System) - ρ(Mantle) (kg/m³)")
-    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
-    axislegend(ax1, position = :lt, labelsize = 15)
+
+    # Geotherms
+    add_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    lines!(ax1, T_geotherm1, P_range,
+        color = :blue, linewidth = 2,
+        label = "$(grad1) °C GPa⁻¹")
+
+    lines!(ax1, T_geotherm2, P_range,
+        color = :red, linewidth = 2,
+        label = "$(grad2) °C GPa⁻¹")
+
+    cmap = Makie.to_colormap(:balance)
+    dense_swatch = PolyElement(color = cmap[Int(round(0.75 * length(cmap)))], strokecolor = :transparent)
+    light_swatch  = PolyElement(color = cmap[Int(round(0.25 * length(cmap)))],  strokecolor = :transparent)
+
+    # Contour legend — top right
+    axislegend(ax1,
+        [LineElement(color = :black, linewidth = 2),
+         LineElement(color = :teal, linestyle = :dash, linewidth = 3),
+        LineElement(color = :blue,  linewidth = 2),
+         LineElement(color = :red,   linewidth = 2),
+         LineElement(color = :red, linewidth = 3, linestyle = :dash),
+         LineElement(color = :green, linewidth = 3, linestyle = :dash)],
+        ["Neutral Buoyancy", "Outline (D)", "$(grad1) °C GPa⁻¹", "$(grad2) °C GPa⁻¹","Palin et al. source conditions","Moyen & Steven source conditions"],
+        position = :lt,
+        orientation = :vertical,
+        framevisible = true,
+        backgroundcolor = :white)
+
+    # Swatch legend — bottom right
+    axislegend(ax1,
+        [dense_swatch, light_swatch],
+        ["Denser: TTG source area sinks", "Lighter: TTG source area buoyant"],
+        position = :cb,
+        orientation = :horizontal,
+        framevisible = true,
+        backgroundcolor = :white)
+
 
     # Plot B (ρ_sys vs. ρ_mafic)
-    den1 = ρ_sys .- ρ_mafic
+    den1 = ρ_restite - ρ_mantle
     ax1 = Axis(fig[1, 3],
         xlabel = "Temperature (°C)",
-        ylabel = "Pressure (kbar)",
-        title = "B", titlealign = :left, titlesize = 18)
+        ylabel = "Pressure (GPa)",
+        title = "B", titlealign = :left, titlesize = 20)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     max_abs = maximum(filter(!isnan, abs.(den1)))
     hm1 = heatmap!(ax1, T_range, P_range, den1',
         colormap = :balance, colorrange = (-max_abs, max_abs))
-    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
-    Colorbar(fig[1, 4], hm1, label = "ρ(System) - ρ(Mafic) (kg/m³)")
-    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    contour!(ax1, T_range, P_range, (den1'); 
+        color = :black, 
+        linewidth = 2, 
+        labels = false,          # Enables the value labels on the lines
+        labelcolor = :black, 
+        labelsize = 12,
+        levels = [0.0], label = "Neutral Buoyancy"
+    )
+    contour!(ax1, T_range, P_range, valid,
+        linestyle = :dash, linewidth = 3, levels = [0.5], label = "Outline (D)")
+    
+        # Geotherms
+    add_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    lines!(ax1, T_geotherm1, P_range,
+        color = :blue, linewidth = 2)
 
-    # Plot C (ρ_restite vs. ρ_mantle)
-    den1 = ρ_restite .- ρ_mantle
+    lines!(ax1, T_geotherm2, P_range,
+        color = :red, linewidth = 2)
+    Colorbar(fig[1, 4], hm1, label = "ρ(Restite) - ρ(Mantle) (kg/m³)")
+
+    # Add mineral contours
+    # Garnet
+    g_valid = filter(x -> isfinite(x) && x != 0, g_wt)
+    if !isempty(g_valid)
+        g_levels = range(0, maximum(g_valid) * 0.99, length = 7)
+        contour!(ax1, T_range, P_range, g_wt',
+            color = :orange, labels = true, levels = g_levels,
+            labelsize = 12, linewidth = 1.8)
+    end
+
+    # Amphibole
+    amp_valid = filter(x -> isfinite(x) && x != 0, amp_wt)
+    if !isempty(amp_valid)
+        amp_levels = range(0, maximum(amp_valid) * 0.99, length = 7)
+        contour!(ax1, T_range, P_range, amp_wt',
+            color = :green, labels = true, levels = amp_levels,
+            labelsize = 12, linewidth = 1.8)
+    end
+
+    # Add legend
+    elements = Any[]
+    labels = String[]
+    g_valid = filter(x -> isfinite(x) && x != 0, g_wt)
+    if !isempty(g_valid)
+        push!(elements, LineElement(color = :orange, linewidth = 1.8))
+        push!(labels, "Garnet (wt%)")
+    end
+    amp_valid = filter(x -> isfinite(x) && x != 0, amp_wt)
+    if !isempty(amp_valid)
+        push!(elements, LineElement(color = :green, linewidth = 1.8))
+        push!(labels, "Amphibole (wt%)")
+    end
+
+    # Masks
+    push!(elements, LineElement(color = :black, linewidth = 2))
+    push!(labels, "Neutral buoyancy")
+
+    push!(elements, LineElement(color = :teal, linestyle = :dash, linewidth = 3))
+    push!(labels, "Continent stability field")
+
+    Legend(fig[1, 3],
+        elements,
+        labels,
+        halign = :left, valign = :top,
+        labelsize = 12, tellwidth = false, tellheight = false)
+
+    # Swatch legend — bottom right
+    axislegend(ax1,
+        [dense_swatch, light_swatch],
+        ["Denser: Restites delaminate", "Lighter: Restites buoyant"],
+        position = :cb,
+        orientation = :horizontal,
+        framevisible = true,
+        backgroundcolor = :white) 
+
+    # Plot C (Melt content)
+    ind2 = findfirst(==("Na2O"), oxides)
+    ind1 = findfirst(==("K2O"), oxides)
+    ind3 = findfirst(==("SiO2"), oxides)
+    SiO2 = meltComps[:,:,ind3];
+    K2O = meltComps[:,:, ind1];
+    Na2O = meltComps[:,:, ind2];
+    ratio = K2O ./  max.(Na2O, 1e-6)
+    co = copy(ratio)
+    den1 = Na2O
+    den1[den1 .== 0.0] .= NaN
     ax1 = Axis(fig[2, 1],
         xlabel = "Temperature (°C)",
-        ylabel = "Pressure (kbar)",
-        title = "C", titlealign = :left, titlesize = 18)
+        ylabel = "Pressure (GPa)",
+        title = "C", titlealign = :left, titlesize = 20)
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
     max_abs = maximum(filter(!isnan, abs.(den1)))
     hm1 = heatmap!(ax1, T_range, P_range, den1',
-        colormap = :balance, colorrange = (-max_abs, max_abs))
-    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
-    Colorbar(fig[2, 2], hm1, label = "ρ(Restites) - ρ(Mantle) (kg/m³)")
-    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+        colormap = :magma)
+    contour!(ax1, T_range, P_range, valid,
+        linestyle = :dash, linewidth = 3, levels = [0.5], label = "Outline (D)")
+    Colorbar(fig[2, 2], hm1, label = "Na₂O wt% (melt)")
+    contour!(ax1, T_range, P_range, co',
+        color = :black, labels = true, levels = 10, labelsize = 12, linewidth = 1.8,
+        label = "K₂O/Na₂O (melt)")
+    #contour!(ax1, T_range, P_range, K2O',
+    #    color = :black, labels = true, levels = 10, labelsize = 12, linewidth = 1.8,
+    #    label = "K₂O (wt%)")
 
-    # Plot D (mask)
+    # Geotherms
+    add_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    lines!(ax1, T_geotherm1, P_range,
+        color = :blue, linewidth = 2)
+
+    lines!(ax1, T_geotherm2, P_range,
+        color = :red, linewidth = 2)
+    axislegend(ax1, position = :lt) 
+
+    # Plot D (Mask)
     den1 = mask
     ax1 = Axis(fig[2, 3],
         xlabel = "Temperature (°C)",
-        ylabel = "Pressure (kbar)",
-        title = "D", titlealign = :left, titlesize = 18)
+        ylabel = "Pressure (GPa)",
+        title = "D", titlealign = :left, titlesize = 20)
+
     ylims!(ax1, extrema(P_range))
     xlims!(ax1, extrema(T_range))
+    add_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+    mask = (SiO2 .>= 0.64) .& (Na2O .>= 4) .& (co .< 0.8)
+    mask = Float64.(mask)
+    mask[mask .== 0.0] .= NaN
+
     hm1 = heatmap!(ax1, T_range, P_range, den1',
-        colormap = :magma)
-    contour!(ax1, T_range, P_range, den1', levels = [0.0], color = :black, linewidth = 2,label="Neutral buoyancy")
-    Colorbar(fig[2, 4], hm1)
-    add_geotherm_and_regions!(ax1, T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers)
+        colormap = [:blue], colorrange = (0, 1), alpha = 0.5)
+
+    hm2 = heatmap!(ax1, T_range, P_range, mask',
+        colormap = [:yellow], colorrange = (0, 1), alpha = 0.5)
+
+    # Add melt percentage
+    contour!(ax1, T_range, P_range, meltWT', 
+            levels = [0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6,0.7,0.8,0.9,0.9999],
+            color = :gray, labels = true, labelsize = 12, linewidth = 1.8)
+
+    # Geotherms
+    lines!(ax1, T_geotherm1, P_range,
+        color = :blue, linewidth = 2,
+        label = "$(grad1) °C GPa⁻¹")
+
+    lines!(ax1, T_geotherm2, P_range,
+        color = :red, linewidth = 2,
+        label = "$(grad2) °C GPa⁻¹")
+
+    # Add legend
+    elements = Any[]
+    labels = String[]
+
+    # Masks
+    push!(elements, PolyElement(color = :blue, alpha = 0.5))
+    push!(labels, "Conditions for stable continental crust")
+
+    push!(elements, PolyElement(color = :yellow, alpha = 0.5))
+    push!(labels, "TTG compositional field")
+
+    push!(elements, LineElement(color = :gray, linewidth = 1.8))
+    push!(labels, "Melt fraction")
+
+    Legend(fig[2, 3],
+        elements,
+        labels,
+        halign = :left, valign = :top,
+        labelsize = 12, tellwidth = false, tellheight = false)
+
+    overlap_color = Makie.RGB(0.75, 0.75, 0.5)    
+    overlap = PolyElement(color = overlap_color, strokecolor = :transparent)
+    axislegend(ax1,
+        [overlap],
+        ["Overlap between TTG composition and stable continental crust conditions"],
+        position = :cb,
+        orientation = :horizontal,
+        framevisible = true,
+        backgroundcolor = :white)
 
     # Save
     save("RESULTS/$(filename)", fig)
     display(fig)
+end
+
+# Runs density calculations
+function run_densities(ρ_mantle, T_range, P_range, X, Xoxides, sys, grad1, grad2, db; filename)
+    data = Initialize_MAGEMin(db,verbose=false)
+    query_melt = [(:melt, :SiO2),(:melt, :Na2O), (:melt,:K2O)]
+    ox_list = ["SiO2","Na2O", "K2O"]
+    ρ_restite = zeros(n, n)
+    ρ_sys = zeros(n,n)
+    meltWT = zeros(n,n)
+    g_wt = zeros(n,n)
+    amp_wt = zeros(n,n)
+    oxides = length(Xoxides)
+    meltComps_mask = zeros(n, n, length(ox_list))
+    meltComps = zeros(n, n, length(ox_list))
+    density_mask = zeros(n,n)
+    volume_change = zeros(n,n)
+    for i in 1:n, j in 1:n
+        out = single_point_minimization(P_range[i], T_range[j], data, 
+                    X=X, Xoxides=Xoxides, sys_in=sys)
+        oxides = out.oxides
+        meltComps[i,j,:] = MAGEMinUtils.run_query(out, query_melt)
+        meltWT[i,j] = out.frac_M_wt
+        fracSolid = out.frac_S_wt
+        ρ_sys[i,j] = out.rho # If melt present, will absorb water, so no need for removal of water. 
+                                # Though melt will be artificially buoyant if unrealistic amount of water in system.
+        ρ_restite[i,j] = out.rho_S
+        g_wt[i,j] = MAGEMinUtils.run_query(out, [(:g,:wt)])
+        amp_wt[i,j] = MAGEMinUtils.run_query(out, [(:amp, :wt)])
+        secMelt = 0.6
+        if out.frac_M_wt > 0.6
+            out_2 = single_point_minimization(P_range[i], T_range[j], data, 
+                    X=out.bulk_S, Xoxides=oxides, sys_in=sys)
+            ρ_sys[i,j] = out_2.rho
+            secMelt = out_2.frac_M_wt
+        end 
+        
+        # Density contrast
+        low_melt = (out.frac_M_wt < 0.2) || (secMelt < 0.2)
+        bad_density = low_melt && (ρ_sys[i,j] > ρ_mantle[i,j])
+
+        if meltWT[i,j] <= 0.0 ||
+                        bad_density ||
+                        fracSolid <= 0.0 ||
+                        ρ_restite[i,j] < ρ_mantle[i,j]
+            density_mask[i,j] = NaN
+        else
+            density_mask[i,j] = 1
+            meltComps_mask[i,j,:] = MAGEMinUtils.run_query(out, query_melt)
+        end
+    end
+    # Convert to wt%
+    g_wt .*= 100
+    amp_wt .*= 100
+
+    # Add P-T points
+    model_results = CSV.read("RESULTS/model_summaries.csv",DataFrame);
+    mask = model_results[:,"Accepted"];
+    sample_numbers = model_results[mask,"Sample"];
+    T_med = model_results[mask,"T_q2"];
+    T_q1 = model_results[mask,"T_q1"];
+    T_q3 = model_results[mask,"T_q3"];
+    P_med = model_results[mask,"P_q2"];
+    P_q1 = model_results[mask,"P_q1"];
+    P_q3 = model_results[mask,"P_q3"];
+
+
+    # Finish
+    plotDensities(T_range,P_range,
+                    grad1, grad2,
+                    meltComps,meltWT, ox_list,
+                    g_wt, amp_wt,
+                    T_med, T_q1, T_q3, P_med, P_q1, P_q3, sample_numbers,
+                    ρ_mantle, ρ_sys, ρ_restite, density_mask; filename = filename)
+    Finalize_MAGEMin(data)
+    return meltComps, oxides, meltComps_mask
 end
