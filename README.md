@@ -1,0 +1,1 @@
+Code for Bayesian modelling of TTG melt formation, accompanying the manuscript *“A density window controls the formation of Earth’s first continents”*, currently under review at *Communications Earth & Environment*.
