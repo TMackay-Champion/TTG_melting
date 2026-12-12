@@ -285,10 +285,11 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
     axislegend(axD, elementsD, labelsD; position = :lt, labelsize = 11, rowgap = 3, patchsize = (20, 12))
 
     # Overlap legend
-    overlap_color = Makie.RGB(0.75, 0.75, 0.5)
-
-    axislegend(axD, [PolyElement(color = overlap_color, strokecolor = :transparent)], ["Overlap: TTG composition and crust formation window"]; position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
-
+    if show_TTG
+        overlap_color = Makie.RGB(0.75, 0.75, 0.5)
+        axislegend(axD, [PolyElement(color = overlap_color, strokecolor = :transparent)], ["Overlap: TTG composition and crust formation window"]; position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
+    end
+    
     # --------------------------------------------------
     # Shared overlays
     # --------------------------------------------------
