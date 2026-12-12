@@ -8,19 +8,19 @@ function add_melt_bands!(ax, T, P, meltVol)
 
     MCT = Makie.LinePattern(direction = Point2f(1, 1), width = 1.0, tilesize = (10, 10), linecolor = :gray55, backgroundcolor = :transparent)
     MET = Makie.LinePattern(direction = Point2f(0, 1), width = 1.2, tilesize = (9, 9), linecolor = :gray40, backgroundcolor = :transparent)
-    LST = Makie.LinePattern(direction = Point2f(1, -1), width = 1.5, tilesize = (8, 8), linecolor = :gray25, backgroundcolor = :transparent)
+    SLT = Makie.LinePattern(direction = Point2f(1, -1), width = 1.5, tilesize = (8, 8), linecolor = :gray25, backgroundcolor = :transparent)
 
     T_edges = [first(T); (T[1:end-1] .+ T[2:end]) ./ 2; last(T)]
     P_edges = [first(P); (P[1:end-1] .+ P[2:end]) ./ 2; last(P)]
 
-    for (lo, hi, pattern) in ((0.07, 0.10, MCT),(0.2,0.25, MET), (0.40, 0.60, LST))
+    for (lo, hi, pattern) in ((0.07, 0.10, MCT),(0.2,0.25, MET), (0.40, 0.60, SLT))
 
         rectangles = [Rect2f(T_edges[j], P_edges[i], T_edges[j+1] - T_edges[j], P_edges[i+1] - P_edges[i]) for i in eachindex(P) for j in eachindex(T) if lo <= meltVol[i,j] <= hi]
 
         isempty(rectangles) || poly!(ax, rectangles; color = pattern, strokewidth = 0)
     end
 
-    return MCT, MET, LST
+    return MCT, MET, SLT
 end
 
 # Load plotting data from an existing CSV
@@ -211,21 +211,21 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
     end
 
     # Hatched rheological transition bands
-    MCT, MET, LST = add_melt_bands!(axD, T, P, data.meltVol)
+    MCT, MET, SLT = add_melt_bands!(axD, T, P, data.meltVol)
 
     # Initialise legend
     elementsD = Any[
     PolyElement(color = :blue, alpha = 0.5),
     PolyElement(color = MCT),
     PolyElement(color = MET),
-    PolyElement(color = LST)
+    PolyElement(color = SLT)
     ]
 
     labelsD = [
         "Crust formation window",
         "MCT (7–10 vol%)",
         "MET (20–25 vol%)",
-        "LST (40–60 vol%)"
+        "SLT (40–60 vol%)"
     ]
 
     if show_TTG
