@@ -3,7 +3,79 @@
 include("/Users/pi25809/Library/CloudStorage/OneDrive-UniversityofBristol/software/MAGEMin_read/Fn_MAGEMin_read.jl")
 using .MAGEMinUtils
 
-function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename = "densityHeatmap.pdf", density_limit = nothing)
+# Add hatched rheological transition bands
+function add_melt_bands!(ax, T, P, meltVol)
+
+    MCT = Makie.LinePattern(direction = Point2f(1, 1), width = 1.0, tilesize = (10, 10), linecolor = :gray55, backgroundcolor = :transparent)
+    MET = Makie.LinePattern(direction = Point2f(0, 1), width = 1.2, tilesize = (9, 9), linecolor = :gray40, backgroundcolor = :transparent)
+    LST = Makie.LinePattern(direction = Point2f(1, -1), width = 1.5, tilesize = (8, 8), linecolor = :gray25, backgroundcolor = :transparent)
+
+    T_edges = [first(T); (T[1:end-1] .+ T[2:end]) ./ 2; last(T)]
+    P_edges = [first(P); (P[1:end-1] .+ P[2:end]) ./ 2; last(P)]
+
+    for (lo, hi, pattern) in ((0.07, 0.10, MCT),(0.2,0.25, MET), (0.40, 0.60, LST))
+
+        rectangles = [Rect2f(T_edges[j], P_edges[i], T_edges[j+1] - T_edges[j], P_edges[i+1] - P_edges[i]) for i in eachindex(P) for j in eachindex(T) if lo <= meltVol[i,j] <= hi]
+
+        isempty(rectangles) || poly!(ax, rectangles; color = pattern, strokewidth = 0)
+    end
+
+    return MCT, MET, LST
+end
+
+# Load plotting data from an existing CSV
+function load_plotting_data(filename)
+
+    df = CSV.read(filename, DataFrame)
+
+    P_range = unique(df.P_kbar)
+    T_range = unique(df.T_C)
+
+    nP = length(P_range)
+    nT = length(T_range)
+
+    # Check CSV grid dimensions and ordering
+    @assert df.P_kbar == repeat(P_range, outer = nT) "Incorrect pressure ordering"
+    @assert df.T_C == repeat(T_range, inner = nP) "Incorrect temperature ordering"
+
+    # Reconstruct plotting matrices
+    fields = filter(x -> x ∉ (:P_kbar, :T_C), propertynames(df))
+
+    plotting_data = (; (name => reshape(df[!, name], nP, nT) for name in fields)...)
+
+    return T_range, P_range, plotting_data
+end
+
+# Replot existing thermodynamic results
+function replot_models(filename, grad1, grad2; show_samples = false, show_TTG = true, density_limit = nothing)
+
+    csv_filename = splitext(filename)[1] * ".csv"
+
+    isfile(csv_filename) || error("CSV file not found: $csv_filename")
+
+    println("Loading existing results: $csv_filename")
+
+    T_range, P_range, plotting_data = load_plotting_data(csv_filename)
+
+    samples = show_samples ? get_sample_data() : nothing
+
+    fig = plot_densities(T_range, P_range, plotting_data, samples, grad1, grad2;
+        filename = filename,
+        show_TTG = show_TTG,
+        density_limit = density_limit)
+
+    return (
+        T_range = T_range,
+        P_range = P_range,
+        plotting_data = plotting_data,
+        samples = samples,
+        csv_path = csv_filename,
+        figure = fig
+    )
+end
+
+# Plotting master function
+function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename = "densityHeatmap.pdf", density_limit = nothing, show_TTG = true)
 
     # Coordinates: convert kbar to GPa
     T = T_range
@@ -24,6 +96,22 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
     axC = create_PT_axis(fig[2,1], T, P, "C")
     axD = create_PT_axis(fig[2,3], T, P, "D")
 
+    # Secondary depth axis for Panel D
+    ρ_crust = 3000.0
+    g = 9.81
+
+    P_ticks = collect(0.5:0.5:maximum(P))
+    depth_ticks = round.(Int, P_ticks .* 1e6 ./ (ρ_crust * g))
+
+    axDepth = Axis(fig[2,3]; yaxisposition = :right, ylabel = "Approx. depth (km)", yticks = (P_ticks, string.(depth_ticks)), backgroundcolor = :transparent, xgridvisible = false, ygridvisible = false)
+
+    hidexdecorations!(axDepth)
+    hidespines!(axDepth, :l, :b, :t)
+
+    linkaxes!(axD, axDepth)
+
+    xlims!(axDepth, extrema(T)...)
+    ylims!(axDepth, extrema(P)...)
 
     # --------------------------------------------------
     # A: Bulk system density contrast
@@ -34,6 +122,20 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
     if !isnothing(hmA)
         Colorbar(fig[1,2], hmA; label = "ρ(System) − ρ(Mantle) (kg/m³)")
     end
+
+    # Melt volume fraction contours
+    valid = filter(isfinite, data.meltVol)
+
+    if !isempty(valid)
+        lower, upper = extrema(valid)
+        levels = filter(x -> lower < x < upper, [0.001; collect(0.1:0.1:0.9); 0.99; 0.9999])
+
+        if !isempty(levels)
+            # Melt fraction contours
+            contour!(axA, T, P, data.meltVol'; levels = levels, color = :goldenrod, labels = true, labelcolor = :black, labelsize = 12, linewidth = 1.8)
+        end
+    end
+
 
 
     # --------------------------------------------------
@@ -53,26 +155,22 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
     push!(labelsB, "Neutral buoyancy")
 
     push!(elementsB, LineElement(color = :teal, linestyle = :dash, linewidth = 3))
-    push!(labelsB, "Continent stability field")
+    push!(labelsB, "Crust formation window")
 
-    axislegend(axB, elementsB, labelsB; position = :lt)
-
+    axislegend(axB, elementsB, labelsB; position = :lt, labelsize = 11)
 
     # --------------------------------------------------
     # C: Melt composition
     # --------------------------------------------------
 
-    # Na2O heatmap
     if any(isfinite, data.Na2Omelt)
         hmC = heatmap!(axC, T, P, data.Na2Omelt'; colormap = :magma)
         Colorbar(fig[2,2], hmC; label = "Na₂O wt% (melt)")
     end
 
-    # Initialise legend
     elementsC = Any[]
     labelsC = String[]
 
-    # Melt composition contours
     composition_contours = (
         (data.KNa_melt, :black, :solid, "K₂O/Na₂O (melt)", get_contour_levels(data.KNa_melt; nlevels = 10)),
         (data.SiO2melt, :white, :dash, "SiO₂ wt% (melt)", [50, 55, 60, 64, 70, 75, 80])
@@ -82,7 +180,6 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
 
         isnothing(levels) && continue
 
-        # Only retain contour levels within the calculated range
         valid = filter(isfinite, values)
         isempty(valid) && continue
 
@@ -96,60 +193,119 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
         push!(labelsC, label)
     end
 
-    # Physical stability field legend
     push!(elementsC, LineElement(color = :teal, linestyle = :dash, linewidth = 3))
-    push!(labelsC, "Outline (D)")
+    push!(labelsC, "Crust formation window")
 
-    axislegend(axC, elementsC, labelsC; position = :lt, backgroundcolor = :gray80)
-
+    axislegend(axC, elementsC, labelsC; position = :rb, backgroundcolor = :gray80, labelsize = 11)
 
     # --------------------------------------------------
     # D: Physical and compositional stability fields
     # --------------------------------------------------
 
-    # Physical stability field
+    # Physical and thermal stability field
     heatmap!(axD, T, P, data.physical_mask'; colormap = [:blue, :blue], colorrange = (0, 1), nan_color = :transparent, alpha = 0.5)
 
-    # TTG compositional field
-    heatmap!(axD, T, P, data.TTG_mask'; colormap = [:yellow, :yellow], colorrange = (0, 1), nan_color = :transparent, alpha = 0.5)
+    # Optional TTG compositional field
+    if show_TTG
+        heatmap!(axD, T, P, data.TTG_mask'; colormap = [:yellow, :yellow], colorrange = (0, 1), nan_color = :transparent, alpha = 0.5)
+    end
 
-    # Melt volume fraction contours
-    contour!(axD, T, P, data.meltVol'; levels = [0.01; collect(0.1:0.1:0.9); 0.99; 0.9999], color = :gray, labels = true, labelsize = 12, linewidth = 1.8)
-    
-    # Legend
-    elementsD = [
-        PolyElement(color = :blue, alpha = 0.5),
-        PolyElement(color = :yellow, alpha = 0.5),
-        LineElement(color = :gray, linewidth = 1.8)
+    # Hatched rheological transition bands
+    MCT, MET, LST = add_melt_bands!(axD, T, P, data.meltVol)
+
+    # Initialise legend
+    elementsD = Any[
+    PolyElement(color = :blue, alpha = 0.5),
+    PolyElement(color = MCT),
+    PolyElement(color = MET),
+    PolyElement(color = LST)
     ]
 
     labelsD = [
-        "Conditions for stable continental crust",
-        "TTG compositional field",
-        "Melt volume fraction"
+        "Crust formation window",
+        "MCT (7–10 vol%)",
+        "MET (20–25 vol%)",
+        "LST (40–60 vol%)"
     ]
 
-    axislegend(axD, elementsD, labelsD; position = :lt)
+    if show_TTG
+        insert!(elementsD, 2, PolyElement(color = :yellow, alpha = 0.5))
+        insert!(labelsD, 2, "TTG compositional field")
+    end
 
+    # Solidus and liquidus contours
+    valid = filter(isfinite, data.meltVol)
+
+    if !isempty(valid)
+
+        lower, upper = extrema(valid)
+
+        for (level, style, label) in (
+            (0.0001, :solid, "Solidus"),
+            (0.9999, :dash, "Liquidus")
+        )
+
+            if lower < level < upper
+
+                contour!(axD, T, P, data.meltVol';
+                    levels = [level],
+                    color = :black,
+                    linestyle = style,
+                    linewidth = 2,
+                    labels = false
+                )
+
+                push!(elementsD, LineElement(
+                    color = :black, linestyle = style, linewidth = 2))
+                push!(labelsD, label)
+            end
+        end
+
+        melt_levels = filter(l -> lower < l < upper, [0.1, 0.2, 0.4, 0.6])
+
+        if !isempty(melt_levels)
+
+            contour!(axD, T, P, data.meltVol';
+                levels = melt_levels,
+                color = :black,
+                linestyle = :dot,
+                linewidth = 2,
+                labels = true,
+                labelsize = 12,
+                labelformatter = x -> string(round(x; digits = 1))
+            )
+
+            push!(elementsD, LineElement(
+                color = :black, linestyle = :dot, linewidth = 2))
+            push!(labelsD, "Melt contour")
+        end
+    end
+
+    # Main legend
+    axislegend(axD, elementsD, labelsD; position = :lt, labelsize = 11, rowgap = 3, patchsize = (20, 12))
+
+    # Overlap legend
+    overlap_color = Makie.RGB(0.75, 0.75, 0.5)
+
+    axislegend(axD, [PolyElement(color = overlap_color, strokecolor = :transparent)], ["Overlap: TTG composition and crust formation window"]; position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
 
     # --------------------------------------------------
     # Shared overlays
     # --------------------------------------------------
 
-    # Physical stability field outline
+    # Crust formation window outline
     for ax in (axA, axB, axC)
         add_mask_outline!(ax, T, P, data.physical_mask)
     end
 
-    # Geotherms, experimental regions and sample P-T points
+    # Geotherms and published experimental regions
     for ax in (axA, axB, axC, axD)
         add_geotherms!(ax, P, grad1, grad2)
         add_regions!(ax, samples)
     end
 
-
     # --------------------------------------------------
-    # Panel A legend
+    # Panel A: Compact two-column legend
     # --------------------------------------------------
 
     elementsA = [
@@ -157,55 +313,48 @@ function plot_densities(T_range, P_range, data, samples, grad1, grad2; filename 
         LineElement(color = :teal, linestyle = :dash, linewidth = 3),
         LineElement(color = :blue, linewidth = 2),
         LineElement(color = :red, linewidth = 2),
+        LineElement(color = :purple, linestyle = :dash, linewidth = 2),
         LineElement(color = :red, linestyle = :dash, linewidth = 3),
-        LineElement(color = :green, linestyle = :dash, linewidth = 3)
+        LineElement(color = :green, linestyle = :dash, linewidth = 3),
+        LineElement(color = :goldenrod, linewidth = 1.8)
     ]
 
     labelsA = [
         "Neutral buoyancy",
-        "Outline (D)",
+        "Crust formation window",
         "$(grad1) °C GPa⁻¹",
         "$(grad2) °C GPa⁻¹",
-        "Palin et al. source conditions",
-        "Moyen & Stevens source conditions"
+        "750 °C GPa⁻¹",
+        "Palin et al.",
+        "Moyen & Stevens",
+        "Melt fraction"
     ]
 
-    axislegend(axA, elementsA, labelsA; position = :lt)
+    axislegend(axA, elementsA, labelsA; position = :lb, nbanks = 2, margin = (10, 10, 55, 10), labelsize = 11, rowgap = 3, colgap = 12, patchsize = (20, 12), padding = (6, 6, 6, 6), backgroundcolor = :white)
 
     # --------------------------------------------------
     # Buoyancy legends for panels A and B
     # --------------------------------------------------
 
-    # Extract representative colours from the density colormap
     cmap = Makie.to_colormap(:balance)
 
     dense_swatch = PolyElement(color = cmap[Int(round(0.75 * length(cmap)))], strokecolor = :transparent)
     light_swatch = PolyElement(color = cmap[Int(round(0.25 * length(cmap)))], strokecolor = :transparent)
 
-    # Panel A: Bulk system buoyancy
-    axislegend(axA,
-        [dense_swatch, light_swatch],
-        ["Negative buoyancy: source sinks", "Positive buoyancy: source stable"];
-        position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
+    axislegend(axA, [dense_swatch, light_swatch], ["Negative buoyancy: source sinks", "Positive buoyancy: source stable"]; position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
 
-    # Panel B: Restite buoyancy
-    axislegend(axB,
-        [dense_swatch, light_swatch],
-        ["Negative buoyancy: restite sinks", "Positive buoyancy: restite retained"];
-        position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
-
+    axislegend(axB, [dense_swatch, light_swatch], ["Negative buoyancy: restite sinks", "Positive buoyancy: restite retained"]; position = :cb, orientation = :horizontal, framevisible = true, backgroundcolor = :white, labelsize = 11)
 
     # --------------------------------------------------
     # Save and display
     # --------------------------------------------------
 
-    mkpath("RESULTS")
-    save(joinpath("RESULTS", filename), fig)
+    #mkpath("RESULTS")
+    save(filename, fig)
     display(fig)
 
     return fig
 end
-
 
 # Compiles plotting data for use in plotting functions
 function get_plotting_data(ρ_mantle, ρ_sys, ρ_restite, physical_mask,
@@ -242,7 +391,7 @@ end
 
 
 # Provides a mask for physical stability
-function get_physical_mask(F, ρ_sys, ρ_restite, ρ_mantle; critical_melt = 0.1, max_melt = 0.6)
+function get_physical_mask(F, ρ_sys, ρ_restite, ρ_mantle; critical_melt = 0.2, max_melt = 0.5)
 
     # Reject invalid model outputs
     all(isfinite, (F, ρ_sys, ρ_restite, ρ_mantle)) || return NaN
@@ -265,7 +414,7 @@ end
 function get_TTG_mask(meltComps;
                       ox_list = ["SiO2", "Na2O", "K2O"],
                       SiO2_min = 64.0,
-                      Na2O_min = 4.0,
+                      Na2O_min = 3.0,
                       KNa_max = 0.8)
 
     # Extract oxide concentrations
@@ -336,7 +485,7 @@ function get_sample_data(; filename = "RESULTS/model_summaries.csv")
 end
 
 
-# Add experimental regions and sample P-T estimates
+# Add published experimental regions and optional Lake Inari samples
 function add_regions!(ax, samples)
 
     regions = [
@@ -344,19 +493,30 @@ function add_regions!(ax, samples)
         (850, 1100, 1.0, 2.5, :green, "Moyen & Stevens source conditions")
     ]
 
-    # Experimental regions
     for (Tmin, Tmax, Pmin, Pmax, color, label) in regions
+
         Ta = [Tmin, Tmin, Tmax, Tmax]
         Pa = [Pmin, Pmax, Pmax, Pmin]
 
         poly!(ax, Ta, Pa; color = :transparent, strokecolor = color, strokewidth = 3, linestyle = :dash)
     end
 
-    # Sample P-T estimates
-    rangebars!(ax, samples.T_med, samples.P_q1, samples.P_q3; color = (:black, 0.4))
-    rangebars!(ax, samples.P_med, samples.T_q1, samples.T_q3; direction = :x, color = (:black, 0.4))
-    scatter!(ax, samples.T_med, samples.P_med; color = :black, markersize = 12)
-    text!(ax, samples.T_med, samples.P_med; text = string.(samples.sample_numbers), color = :white, fontsize = 10, offset = (4, 4))
+    # Optional Lake Inari sample estimates
+    if !isnothing(samples)
+
+        rangebars!(ax, samples.T_med, samples.P_q1, samples.P_q3;
+            color = (:black, 0.5), linewidth = 1.5)
+
+        rangebars!(ax, samples.P_med, samples.T_q1, samples.T_q3;
+            direction = :x, color = (:black, 0.5), linewidth = 1.5)
+
+        scatter!(ax, samples.T_med, samples.P_med;
+            color = :black, markersize = 9)
+
+        text!(ax, samples.T_med, samples.P_med;
+            text = string.(samples.sample_numbers),
+            fontsize = 11, color = :black, offset = (5, 5))
+    end
 end
 
 # Create standard P-T axis
@@ -372,13 +532,12 @@ end
 
 
 # Add geotherms
-function add_geotherms!(ax, P, grad1, grad2)
+function add_geotherms!(ax, P, grad1, grad2; grad_mid = 750.0)
 
-    for (grad, color) in ((grad1, :blue), (grad2, :red))
-        lines!(ax, grad .* P, P; color = color, linewidth = 2)
+    for (grad, color, style) in ((grad1, :blue, :solid), (grad_mid, :purple, :dash), (grad2, :red, :solid))
+        lines!(ax, grad .* P, P; color = color, linestyle = style, linewidth = 2)
     end
 end
-
 
 # Add physical stability field outline
 function add_mask_outline!(ax, T, P, mask)
@@ -459,8 +618,9 @@ function save_plotting_data(T_range, P_range, plotting_data; filename = "plottin
     end
 
     # Save CSV
-    mkpath("RESULTS")
-    filepath = joinpath("RESULTS", filename)
+    #mkpath("RESULTS")
+    #filepath = joinpath("RESULTS", filename)
+    filepath = filename
     CSV.write(filepath, df)
 
     println("Plotting data saved to $filepath")
@@ -470,14 +630,25 @@ end
 
 
 # Run thermodynamic density calculations
-function run_models(ρ_mantle, T_range, P_range, X, Xoxides, sys, grad1, grad2, db; filename = "densityHeatmap.pdf")
+function run_models(ρ_mantle, T_range, P_range, X, Xoxides, sys, grad1, grad2, db; filename = "densityHeatmap.pdf", show_samples = false, show_TTG = true, use_csv = false)
 
-    # Grid dimensions: pressure × temperature
+    csv_filename = splitext(filename)[1] * ".csv"
+
+    # Replot existing results without running MAGEMin
+    if use_csv && isfile(csv_filename)
+        return replot_models(filename, grad1, grad2;
+            show_samples = show_samples,
+            show_TTG = show_TTG)
+    end
+
+    # Otherwise, proceed with thermodynamic calculations
     nP = length(P_range)
     nT = length(T_range)
     dims = (nP, nT)
 
-    @assert size(ρ_mantle) == dims "Incorrect mantle density dimensions"
+    if !use_csv
+        @assert size(ρ_mantle) == dims "Incorrect mantle density dimensions"
+    end
 
     # Melt composition queries
     ox_list = ["SiO2", "Na2O", "K2O"]
@@ -558,10 +729,10 @@ function run_models(ρ_mantle, T_range, P_range, X, Xoxides, sys, grad1, grad2, 
     csv_path = save_plotting_data(T_range, P_range, plotting_data; filename = csv_filename)
 
     # Read sample P-T estimates
-    samples = get_sample_data()
+    samples = show_samples ? get_sample_data() : nothing
 
     # Plot results
-    fig = plot_densities(T_range, P_range, plotting_data, samples, grad1, grad2; filename = filename)
+    fig = plot_densities(T_range, P_range, plotting_data, samples, grad1, grad2; filename = filename, show_TTG = show_TTG)
 
     # Return labelled results
     return (
